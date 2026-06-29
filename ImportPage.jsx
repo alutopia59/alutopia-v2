@@ -1,346 +1,288 @@
 import { useState } from 'react'
-import { useVolets, useParams } from '../hooks/useData'
-import { getOptimisationComplete, getBesoinsAccessoires, getPiecesParVoletFromParams, getCouleurVolet } from '../lib/optimisation'
-import { useAuth } from '../hooks/useAuth'
-import { FichePDF } from './FichePDF'
-import { supabase } from '../lib/supabase'
+import { useStock, useHistorique } from './useData'
+import { Card, CardTitle, Button, Alert, Table, Tr, Td, Spinner } from './UI'
 
-const C = { primary: '#00aea3', primaryDark: '#008f85', primaryLight: '#e6f7f6', primaryBorder: '#99ddd9', black: '#1a1a18', gray700: '#444441', gray500: '#888780', gray300: '#c3c2b7', gray100: '#f0ede8', gray50: '#fafaf8', white: '#ffffff', warn: '#854F0B', warnBg: '#faeeda', warnBorder: '#FAC775' }
+const ANTHROPIC_KEY = import.meta.env.VITE_ANTHROPIC_API_KEY
 
-const STATUTS = ['À fabriquer', 'En cours', 'Terminé']
-const STATUT_STYLES = {
-  'À fabriquer': { bg: C.warnBg,      color: C.warn,        border: C.warnBorder },
-  'En cours':    { bg: C.primaryLight, color: C.primaryDark, border: C.primaryBorder },
-  'Terminé':     { bg: '#eaf3de',      color: '#3B6D11',     border: '#c0dd97' },
+// Mapping complet des références fournisseurs
+const REF_MAP = `
+CORRESPONDANCES RÉFÉRENCES FOURNISSEURS → TYPES INTERNES :
+
+ALUPROF BELGIUM (profilés aluminium) :
+- 09.20PA39.01 / PA39/102 BLANC → lame, couleur: blanc
+- 09.20PA39.07 / PA39/102 ANTHRACITE / GRIS → lame, couleur: anthracite
+- 09.DS6113.20 / SK/G/137/02 / COFFRE 45° 137 PART SUP BLANC → coffre137-sup, couleur: blanc
+- 09.DS6513.20 / SK45/D/137/02 / COFF 45° 137 PART INF BLANC → coffre137-inf, couleur: blanc
+- 09.DS6116.20 / SK/G/165/02 / COFFRE 45° 165 PART SUP BLANC → coffre165-sup, couleur: blanc
+- 09.DS6516.20 / SK45/D/165/02 / COFF 45° 165 PART INF BLANC → coffre165-inf, couleur: blanc
+- 09.1103B1.20 / PP53/SC/02 / COULISSE RENOV+BROSSE BLANC → coulisse, couleur: blanc
+- 09.1103B1.07 / COULISSE RENOV ANTHRACITE → coulisse, couleur: anthracite
+Toutes en mètres linéaires, barres de 6m → diviser par 6 pour obtenir nb barres
+
+GAPOSA FRANCE (motorisation) :
+- XQBPVX101210 / Kit Solaire XQ DC40 10Nm 12tr ELE 868MHz → kit-solaire-gaposa
+- XQBPVX201210 / Kit Solaire XQ DC40 20Nm → kit-solaire-gaposa
+- XQ4EX914 / XQ40 9Nm 14tr 230V → moteur-radio-gaposa
+- AXOS4 / Tube Octo D40mm S40 → tube-octo-s40
+- QCTX01M / Tx QUADRO LINE MURAL 1Ch 868MHz → transmetteur-gaposa
+- AXPR4 / SUPPORT RAPIDE S40 → support-s40
+
+SOMFY (motorisation) :
+- 1246728 / Kit remplacement RS100 io 10/17 → kit-somfy-io
+- 1246729 / Kit remplacement RS100 io 20/17 → kit-somfy-io
+- 1246731 / Kit motorisation RS100 solar io 10/12 → kit-solaire-somfy
+- 1246732 / Kit motorisation RS100 solar io 20/12 → kit-solaire-somfy
+- 1870594 / TaHoma switch → tahoma-switch
+
+ZURFLÜH-FELLER (accessoires) :
+- A141CA / TUBE ZF54 → tube-zf54
+- H875D / H875E / VERROU CLICKSUR → attaches
+- H892K / H892L / ATTACHE RIGIDE → attaches
+- L422A / JOUE ALU 137 BLANC → joues, couleur: blanc
+- L422BA / JOUE ALU 137 GRIS → joues, couleur: anthracite
+- L424A / JOUE ALU 165 BLANC → joues, couleur: blanc
+- L424BA / JOUE ALU 165 GRIS → joues, couleur: anthracite
+- L432A / L434A / FLASQUE GUIDAGE → flasques
+- L440A / L440D / L440C / TULIPE ALURENO → tulipages
+- K370CA / K370C20 / SUPPORT MOTEUR → support-moteur
+`
+
+const SEUILS_ALERTE = {
+  lame: 10,
+  'coffre137-sup': 5, 'coffre137-inf': 5,
+  'coffre165-sup': 5, 'coffre165-inf': 5,
+  coulisse: 10,
+  'kit-solaire-gaposa': 3, 'moteur-radio-gaposa': 3, 'kit-solaire-somfy': 3,
+  flasques: 10, joues: 5, attaches: 20, tulipages: 10,
 }
 
-export default function DossiersPage() {
-  const { volets, loading } = useVolets()
-  const { params } = useParams()
-  const { isAdmin } = useAuth()
-  const [ouvert, setOuvert] = useState(null)
-  const [impression, setImpression] = useState(null)
+const FOURNISSEURS_CONTACT = {
+  aluprof: { nom: 'Aluprof Belgium', email: 'ria.deletter@aluprof.eu', tel: '+32 52 25 81 29' },
+  gaposa: { nom: 'Gaposa France', email: 'commercial@gaposa.fr', tel: '' },
+  somfy: { nom: 'Somfy', email: 'commandes@somfy.com', tel: '' },
+  zf: { nom: 'Zurflüh-Feller', email: 'STD@zurfluh-feller.com', tel: '+33 3 81 99 33 00' },
+}
 
-  if (loading || !params) return <div style={{ padding: '40px', textAlign: 'center', color: C.gray500 }}>Chargement…</div>
+export default function ImportPage() {
+  const { stockBarres, stockAcc, stockMoteurs, appliquerReception } = useStock()
+  const { historique, addReception } = useHistorique()
+  const [fournisseur, setFournisseur] = useState('aluprof')
+  const [texte, setTexte] = useState('')
+  const [loading, setLoading] = useState(false)
+  const [result, setResult] = useState(null)
+  const [error, setError] = useState('')
+  const [emailDraft, setEmailDraft] = useState(null)
 
-  // Grouper par client
-  const dossiersMap = {}
-  volets.forEach(v => {
-    if (!dossiersMap[v.ref_client]) dossiersMap[v.ref_client] = { ref: v.ref_client, volets: [], statut: v.statut || 'À fabriquer' }
-    dossiersMap[v.ref_client].volets.push(v)
-    if (v.statut === 'En cours' && dossiersMap[v.ref_client].statut === 'À fabriquer') dossiersMap[v.ref_client].statut = 'En cours'
-    if (v.statut === 'Terminé') dossiersMap[v.ref_client].statut = 'Terminé'
-  })
-  const dossiers = Object.values(dossiersMap)
+  async function analyser() {
+    if (!texte.trim()) return
+    setLoading(true); setError(''); setResult(null)
 
-  async function changerStatut(ref, statut) {
-    for (const v of volets.filter(v => v.ref_client === ref))
-      await supabase.from('volets').update({ statut }).eq('id', v.id)
-    window.location.reload()
+    const prompt = `Tu es un assistant de gestion de stock pour Alu'Topia, fabricant de volets roulants rénovation.
+Analyse ce document fournisseur et extrait les articles reçus.
+
+${REF_MAP}
+
+Réponds UNIQUEMENT en JSON valide sans aucun texte avant ou après :
+{"fournisseur":"...","numero_doc":"...","date":"JJ/MM/AAAA","montant_total":"...","articles":[{"piece":"...","libelle":"...","quantite":0,"unite":"m ou unité","couleur":"blanc ou anthracite ou autre"}]}
+
+Pour les profilés Aluprof en mètres : convertis en barres de 6m (divise par 6, arrondi au plancher).
+Document : ${texte}`
+
+    try {
+      const r = await fetch('https://api.anthropic.com/v1/messages', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-api-key': ANTHROPIC_KEY, 'anthropic-version': '2023-06-01' },
+        body: JSON.stringify({ model: 'claude-sonnet-4-6', max_tokens: 1500, messages: [{ role: 'user', content: prompt }] }),
+      })
+      const d = await r.json()
+      const raw = d.content?.find(c => c.type === 'text')?.text || '{}'
+      const parsed = JSON.parse(raw.replace(/```json|```/g, '').trim())
+      setResult(parsed)
+    } catch (e) {
+      setError('Erreur d\'analyse : ' + e.message)
+    }
+    setLoading(false)
   }
 
-  function imprimer(dossier) {
-    setImpression(dossier)
-    setTimeout(() => {
-      window.print()
-      setTimeout(() => setImpression(null), 1000)
-    }, 200)
+  async function appliquer() {
+    if (!result?.articles?.length) return
+    setLoading(true)
+    try {
+      await appliquerReception(result.articles)
+      await addReception({
+        date_reception: result.date || new Date().toLocaleDateString('fr-FR'),
+        fournisseur: result.fournisseur || fournisseur,
+        numero_doc: result.numero_doc || '—',
+        montant_total: result.montant_total || '—',
+        articles_json: JSON.stringify(result.articles),
+        resume: result.articles.map(a => `${a.libelle} ×${a.quantite}${a.unite}`).join(', '),
+      })
+      setTexte(''); setResult(null)
+    } catch (e) {
+      setError('Erreur lors de l\'application : ' + e.message)
+    }
+    setLoading(false)
+  }
+
+  function genererEmailCommande() {
+    // Détecter les ruptures de stock
+    const ruptures = []
+    stockBarres.forEach(b => {
+      const seuil = SEUILS_ALERTE[b.type] || 5
+      if (b.stock <= seuil) {
+        ruptures.push({ type: b.type, nom: b.nom || b.type, stock: b.stock, seuil, fournisseur: b.type.includes('coffre') || b.type.includes('lame') || b.type.includes('coulisse') ? 'aluprof' : 'autre' })
+      }
+    })
+    stockAcc.forEach(a => {
+      const seuil = SEUILS_ALERTE[a.type_acc] || 10
+      if (a.stock <= seuil) {
+        ruptures.push({ type: a.type_acc, nom: a.nom || a.type_acc, stock: a.stock, seuil, fournisseur: 'zf' })
+      }
+    })
+    stockMoteurs.forEach(m => {
+      if (m.stock <= 2) {
+        ruptures.push({ type: m.type_moteur, nom: m.marque + ' ' + m.modele, stock: m.stock, seuil: 2, fournisseur: m.marque?.toLowerCase().includes('somfy') ? 'somfy' : 'gaposa' })
+      }
+    })
+
+    if (ruptures.length === 0) {
+      setEmailDraft({ aucune: true })
+      return
+    }
+
+    // Grouper par fournisseur
+    const parFournisseur = {}
+    ruptures.forEach(r => {
+      if (!parFournisseur[r.fournisseur]) parFournisseur[r.fournisseur] = []
+      parFournisseur[r.fournisseur].push(r)
+    })
+
+    setEmailDraft({ parFournisseur, ruptures })
   }
 
   return (
     <div>
-      {/* Zone impression - masquée à l'écran, visible à l'impression */}
-      {impression && (
-        <div className="print-only" style={{ display: 'none' }}>
-          <FichePDF dossier={impression} params={params} />
-        </div>
-      )}
-
-      <div className="no-print">
-        <div style={{ marginBottom: '24px', display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', flexWrap: 'wrap', gap: '12px' }}>
-          <div>
-            <h1 style={{ fontSize: '22px', fontWeight: 700, color: C.black }}>Dossiers clients</h1>
-            <p style={{ fontSize: '13px', color: C.gray500, marginTop: '2px' }}>
-              {dossiers.length} dossier{dossiers.length !== 1 ? 's' : ''} · {volets.length} ligne{volets.length !== 1 ? 's' : ''} de volets
-            </p>
-          </div>
-          {/* Légende statuts */}
-          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-            {STATUTS.map(s => {
-              const st = STATUT_STYLES[s]
-              const nb = dossiers.filter(d => d.statut === s).length
-              return (
-                <div key={s} style={{ padding: '5px 12px', borderRadius: '20px', fontSize: '11px', fontWeight: 600, background: st.bg, color: st.color, border: `1px solid ${st.border}` }}>
-                  {s} ({nb})
-                </div>
-              )
-            })}
-          </div>
-        </div>
-
-        {dossiers.length === 0 ? (
-          <div style={{ background: C.white, border: `1px solid ${C.gray300}`, borderRadius: '12px', padding: '40px', textAlign: 'center', color: C.gray500 }}>
-            Aucun dossier. <a href="/volets" style={{ color: C.primary }}>Ajoutez des volets →</a>
-          </div>
-        ) : dossiers.map(dossier => (
-          <DossierCard key={dossier.ref} dossier={dossier} params={params} isAdmin={isAdmin}
-            ouvert={ouvert === dossier.ref}
-            onToggle={() => setOuvert(ouvert === dossier.ref ? null : dossier.ref)}
-            onStatut={s => changerStatut(dossier.ref, s)}
-            onImprimer={() => imprimer(dossier)} />
-        ))}
+      <div style={{ marginBottom: '20px' }}>
+        <h1 style={{ fontSize: '22px', fontWeight: 700 }}>Import BL / Facture — IA</h1>
+        <p style={{ fontSize: '13px', color: '#888780', marginTop: '2px' }}>Collez le texte d'un BL ou facture fournisseur pour mettre à jour le stock automatiquement</p>
       </div>
 
-      <style>{`
-        @media print {
-          .no-print { display: none !important; }
-          .print-only { display: block !important; }
-        }
-      `}</style>
-    </div>
-  )
-}
+      {/* Bouton alerte stock + email */}
+      <Card>
+        <CardTitle icon="📧">Commandes fournisseurs — Alerte stock</CardTitle>
+        <p style={{ fontSize: '13px', color: '#5F5E5A', marginBottom: '12px' }}>
+          Génère automatiquement les brouillons d'emails de commande pour les articles en rupture ou stock faible.
+        </p>
+        <Button variant="primary" onClick={genererEmailCommande}>📧 Générer les brouillons de commande</Button>
 
-function DossierCard({ dossier, params, isAdmin, ouvert, onToggle, onStatut, onImprimer }) {
-  const longBarre = params?.long_barre || 6000
-  const pv = getPiecesParVoletFromParams(params)
-  const opt = getOptimisationComplete(dossier.volets, longBarre)
-  const totaux = getBesoinsAccessoires(dossier.volets, pv)
-  const st = STATUT_STYLES[dossier.statut] || STATUT_STYLES['À fabriquer']
-  const totalBarresLames = opt.lames.length + opt.lamesFinales.length
+        {emailDraft?.aucune && (
+          <Alert variant="ok" style={{ marginTop: '12px' }}>✅ Tous les stocks sont suffisants — aucune commande nécessaire.</Alert>
+        )}
 
-  return (
-    <div style={{ marginBottom: '10px' }}>
-      {/* En-tête cliquable */}
-      <div onClick={onToggle} style={{
-        background: C.white, border: `1.5px solid ${ouvert ? C.primary : C.gray300}`,
-        borderRadius: ouvert ? '12px 12px 0 0' : '12px', padding: '14px 18px',
-        cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-        flexWrap: 'wrap', gap: '10px', transition: 'border-color .15s',
-      }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '14px' }}>
-          <div style={{ width: '42px', height: '42px', borderRadius: '50%', background: C.primaryLight, border: `2px solid ${C.primaryBorder}`, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '16px', fontWeight: 700, color: C.primary, flexShrink: 0 }}>
-            {dossier.ref[0]?.toUpperCase()}
-          </div>
-          <div>
-            <div style={{ fontSize: '16px', fontWeight: 700, color: C.black }}>{dossier.ref}</div>
-            <div style={{ fontSize: '12px', color: C.gray500, marginTop: '1px' }}>
-              {dossier.volets.length} ligne{dossier.volets.length > 1 ? 's' : ''} · {totaux.qtyTotal} volet{totaux.qtyTotal > 1 ? 's' : ''} · {totaux.lameTotal} lames · {totalBarresLames} barre{totalBarresLames !== 1 ? 's' : ''} nécessaire{totalBarresLames !== 1 ? 's' : ''}
-            </div>
-          </div>
-        </div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-          <span style={{ fontSize: '11px', padding: '4px 12px', borderRadius: '20px', fontWeight: 700, background: st.bg, color: st.color, border: `1px solid ${st.border}` }}>
-            {dossier.statut}
-          </span>
-          <span style={{ color: C.gray500, fontSize: '12px', fontWeight: 600 }}>{ouvert ? '▲' : '▼'}</span>
-        </div>
-      </div>
-
-      {/* Corps du dossier */}
-      {ouvert && (
-        <div style={{ background: '#fafaf8', border: `1.5px solid ${C.primary}`, borderTop: 'none', borderRadius: '0 0 12px 12px', padding: '18px' }}>
-
-          {/* Barre d'actions */}
-          <div style={{ display: 'flex', gap: '8px', marginBottom: '18px', flexWrap: 'wrap', alignItems: 'center', paddingBottom: '14px', borderBottom: `1px solid ${C.gray100}` }}>
-            {isAdmin && (
-              <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
-                {STATUTS.map(s => (
-                  <button key={s} onClick={() => onStatut(s)} style={{
-                    padding: '6px 14px', borderRadius: '20px', border: `1px solid ${STATUT_STYLES[s].border}`,
-                    background: dossier.statut === s ? STATUT_STYLES[s].bg : 'transparent',
-                    color: STATUT_STYLES[s].color, cursor: 'pointer', fontSize: '12px', fontWeight: 700, fontFamily: 'inherit',
-                  }}>{s}</button>
-                ))}
+        {emailDraft?.parFournisseur && Object.entries(emailDraft.parFournisseur).map(([fKey, articles]) => {
+          const f = FOURNISSEURS_CONTACT[fKey] || { nom: fKey, email: '', tel: '' }
+          const lignes = articles.map(a => `  - ${a.nom} : stock actuel ${a.stock} (seuil min. ${a.seuil}) → à commander`).join('\n')
+          const sujet = `Commande urgente — Alu'Topia SARL — ${new Date().toLocaleDateString('fr-FR')}`
+          const corps = `Bonjour,\n\nNous souhaitons passer commande pour les articles suivants dont le stock est insuffisant :\n\n${lignes}\n\nMerci de nous confirmer la disponibilité et le délai de livraison.\n\nCordialement,\nAlu'Topia SARL\n15 Rue du Guindal\n59630 Bourbourg\nTél : 06 11 32 25 48\nalutopia.hautsdefrance@gmail.com`
+          return (
+            <div key={fKey} style={{ marginTop: '14px', background: '#faeeda', border: '1px solid #FAC775', borderRadius: '8px', padding: '12px' }}>
+              <div style={{ fontWeight: 700, color: '#854F0B', marginBottom: '8px' }}>📧 {f.nom} — {f.email}</div>
+              <div style={{ background: '#fff', border: '1px solid #e5e3dc', borderRadius: '6px', padding: '10px', fontSize: '12px', fontFamily: 'monospace', whiteSpace: 'pre-wrap', color: '#1a1a18' }}>
+                {`À : ${f.email}\nObjet : ${sujet}\n\n${corps}`}
               </div>
-            )}
-            <button onClick={onImprimer} style={{ marginLeft: 'auto', padding: '7px 16px', borderRadius: '8px', border: `1px solid ${C.primary}`, background: C.primary, color: '#fff', cursor: 'pointer', fontSize: '12px', fontWeight: 700, fontFamily: 'inherit', display: 'flex', alignItems: 'center', gap: '6px' }}>
-              🖨️ Imprimer fiche atelier
+              <Button
+                style={{ marginTop: '8px' }}
+                onClick={() => {
+                  const mailtoUrl = `mailto:${f.email}?subject=${encodeURIComponent(sujet)}&body=${encodeURIComponent(corps)}`
+                  window.open(mailtoUrl)
+                }}
+              >
+                ✉️ Ouvrir dans la messagerie
+              </Button>
+            </div>
+          )
+        })}
+      </Card>
+
+      {/* Import BL */}
+      <Card>
+        <CardTitle icon="🤖">Analyser un document fournisseur</CardTitle>
+
+        <div style={{ display: 'flex', gap: '8px', marginBottom: '12px', flexWrap: 'wrap' }}>
+          {[
+            { key: 'aluprof', label: '🏭 Aluprof Belgium' },
+            { key: 'gaposa', label: '⚡ Gaposa France' },
+            { key: 'somfy', label: '🔵 Somfy' },
+            { key: 'zf', label: '🔧 Zurflüh-Feller' },
+            { key: 'autre', label: '📄 Autre' },
+          ].map(f => (
+            <button key={f.key} onClick={() => setFournisseur(f.key)} style={{
+              padding: '6px 14px', border: '1px solid', borderRadius: '20px', cursor: 'pointer', fontSize: '12px',
+              background: fournisseur === f.key ? '#E6F1FB' : 'transparent',
+              borderColor: fournisseur === f.key ? '#B5D4F4' : '#d3d1c7',
+              color: fournisseur === f.key ? '#185FA5' : '#5F5E5A', fontWeight: fournisseur === f.key ? 600 : 400,
+            }}>
+              {f.label}
             </button>
-          </div>
-
-          {/* Tableau volets */}
-          <Section titre="🪟 Volets à fabriquer">
-            <div style={{ overflowX: 'auto' }}>
-              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12px' }}>
-                <thead>
-                  <tr style={{ background: C.black }}>
-                    {['N°', 'L. baie', 'H. baie', 'Qté', 'Couleur', 'Motorisation', 'Coffre', 'L. lame', 'L. coffre', 'H. coulisse', 'Nb lames', 'Lame finale', 'Total'].map(h => (
-                      <th key={h} style={{ padding: '8px 10px', textAlign: 'left', fontSize: '10px', color: '#fff', whiteSpace: 'nowrap', textTransform: 'uppercase', letterSpacing: '.3px', fontWeight: 700 }}>{h}</th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody>
-                  {dossier.volets.map((v, i) => (
-                    <tr key={v.id} style={{ background: i % 2 === 0 ? C.white : C.gray50 }}>
-                      <td style={{ padding: '8px 10px', fontWeight: 700, color: C.primary }}>{i + 1}</td>
-                      <td style={{ padding: '8px 10px' }}>{v.largeur} mm</td>
-                      <td style={{ padding: '8px 10px' }}>{v.hauteur} mm</td>
-                      <td style={{ padding: '8px 10px', fontWeight: 700, textAlign: 'center' }}>{v.qty}</td>
-                      <td style={{ padding: '8px 10px' }}>{v.couleur === 'blanc' ? 'Blanc' : 'Anthracite 7016'}</td>
-                      <td style={{ padding: '8px 10px', fontSize: '11px', color: C.gray500 }}>{v.motorisation}</td>
-                      <td style={{ padding: '8px 10px', textAlign: 'center' }}>{v.coffre} mm</td>
-                      <td style={{ padding: '8px 10px', fontFamily: 'monospace', fontWeight: 700, color: C.primary }}>{v.largeur_lame} mm</td>
-                      <td style={{ padding: '8px 10px', fontFamily: 'monospace' }}>{v.largeur_coffre} mm</td>
-                      <td style={{ padding: '8px 10px', fontFamily: 'monospace' }}>{v.haut_coulisse} mm</td>
-                      <td style={{ padding: '8px 10px', textAlign: 'center', fontWeight: 600 }}>{v.nb_lames - 1}</td>
-                      <td style={{ padding: '8px 10px', textAlign: 'center', fontWeight: 700, color: C.warn }}>× {v.qty}</td>
-                      <td style={{ padding: '8px 10px', textAlign: 'center', fontWeight: 700 }}>{v.lame_total}</td>
-                    </tr>
-                  ))}
-                  <tr style={{ background: C.black, color: '#fff', fontWeight: 700 }}>
-                    <td colSpan={3} style={{ padding: '7px 10px', fontSize: '10px', color: '#aaa' }}>TOTAUX</td>
-                    <td style={{ padding: '7px 10px', textAlign: 'center' }}>{totaux.qtyTotal}</td>
-                    <td colSpan={6}></td>
-                    <td style={{ padding: '7px 10px', textAlign: 'center' }}>{totaux.lameTotal - totaux.lamesFinales}</td>
-                    <td style={{ padding: '7px 10px', textAlign: 'center', color: '#FAC775' }}>{totaux.lamesFinales}</td>
-                    <td style={{ padding: '7px 10px', textAlign: 'center' }}>{totaux.lameTotal}</td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-          </Section>
-
-          {/* Plan de débit */}
-          <Section titre={`✂️ Plan de débit — ${totalBarresLames} barre${totalBarresLames !== 1 ? 's' : ''} lames`}>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: '10px' }}>
-              {[
-                { label: 'Lames courantes', barres: opt.lames, accent: C.primary },
-                { label: 'Lames finales ⚠️ (+2 bouchons)', barres: opt.lamesFinales, accent: C.warn },
-                { label: 'Coffres supérieurs', barres: opt.coffresSup, accent: C.black },
-                { label: 'Coffres inférieurs', barres: opt.coffresInf, accent: C.gray700 },
-                { label: 'Coulisses', barres: opt.coulisses, accent: '#534AB7' },
-              ].filter(s => s.barres.length > 0).map(sec => (
-                <DebitSection key={sec.label} sec={sec} dossier={dossier} longBarre={longBarre} />
-              ))}
-            </div>
-          </Section>
-
-          {/* Accessoires par volet */}
-          <Section titre="🔩 Accessoires par volet">
-            <div style={{ overflowX: 'auto' }}>
-              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12px' }}>
-                <thead>
-                  <tr style={{ background: C.black }}>
-                    {['N°', 'Réf.', 'Qté', 'Flasques', 'Joues coffre', 'Moteur', 'Manchon', 'Attaches', 'Tulipages', 'Bouchons ⚠️'].map(h => (
-                      <th key={h} style={{ padding: '8px 10px', textAlign: h === 'Réf.' ? 'left' : 'center', fontSize: '10px', color: h.includes('⚠️') ? '#FAC775' : '#fff', whiteSpace: 'nowrap', textTransform: 'uppercase', letterSpacing: '.3px', fontWeight: 700 }}>{h}</th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody>
-                  {dossier.volets.map((v, i) => {
-                    const q = v.qty || 1
-                    return (
-                      <tr key={v.id} style={{ background: i % 2 === 0 ? C.white : C.gray50 }}>
-                        <td style={{ padding: '7px 10px', fontWeight: 700, color: C.primary, textAlign: 'center' }}>{i + 1}</td>
-                        <td style={{ padding: '7px 10px', fontWeight: 600 }}>{v.ref_client} — {v.largeur}×{v.hauteur}mm</td>
-                        <td style={{ padding: '7px 10px', textAlign: 'center', fontWeight: 700 }}>{q}</td>
-                        <td style={{ padding: '7px 10px', textAlign: 'center' }}>{pv.flasques * q}</td>
-                        <td style={{ padding: '7px 10px', textAlign: 'center' }}>{pv.joues_coffre * q}</td>
-                        <td style={{ padding: '7px 10px', textAlign: 'center', fontWeight: 600, color: C.primary }}>{pv.moteur * q}</td>
-                        <td style={{ padding: '7px 10px', textAlign: 'center' }}>{pv.manchon * q}</td>
-                        <td style={{ padding: '7px 10px', textAlign: 'center' }}>{pv.attaches * q}</td>
-                        <td style={{ padding: '7px 10px', textAlign: 'center' }}>{pv.tulipages * q}</td>
-                        <td style={{ padding: '7px 10px', textAlign: 'center', fontWeight: 700, color: C.warn }}>{pv.bouchons * q}</td>
-                      </tr>
-                    )
-                  })}
-                  <tr style={{ background: C.black, color: '#fff', fontWeight: 700 }}>
-                    <td colSpan={2} style={{ padding: '7px 10px', fontSize: '10px', color: '#aaa' }}>TOTAUX DOSSIER</td>
-                    <td style={{ padding: '7px 10px', textAlign: 'center' }}>{totaux.qtyTotal}</td>
-                    <td style={{ padding: '7px 10px', textAlign: 'center' }}>{totaux.flasques}</td>
-                    <td style={{ padding: '7px 10px', textAlign: 'center' }}>{totaux.joues}</td>
-                    <td style={{ padding: '7px 10px', textAlign: 'center' }}>{totaux.moteurs}</td>
-                    <td style={{ padding: '7px 10px', textAlign: 'center' }}>{totaux.manchons}</td>
-                    <td style={{ padding: '7px 10px', textAlign: 'center' }}>{totaux.attaches}</td>
-                    <td style={{ padding: '7px 10px', textAlign: 'center' }}>{totaux.tulipages}</td>
-                    <td style={{ padding: '7px 10px', textAlign: 'center', color: '#FAC775' }}>{totaux.bouchons}</td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-          </Section>
-
-          {/* Accessoires récap global */}
-          <Section titre="🔧 Récapitulatif global accessoires et moteurs">
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(120px, 1fr))', gap: '8px' }}>
-              {[
-                { label: 'Moteurs', val: totaux.moteurs, icon: '⚡', hl: false },
-                { label: 'Flasques', val: totaux.flasques, icon: '🔩', hl: false },
-                { label: 'Joues coffre', val: totaux.joues, icon: '🔩', hl: false },
-                { label: 'Manchons', val: totaux.manchons, icon: '🔧', hl: false },
-                { label: 'Attaches tablier', val: totaux.attaches, icon: '📎', hl: false },
-                { label: 'Tulipages', val: totaux.tulipages, icon: '🔧', hl: false },
-                { label: 'Bouchons lame finale', val: totaux.bouchons, icon: '🔒', hl: true },
-                { label: 'Coulisses (pièces)', val: dossier.volets.reduce((s, v) => s + (v.nb_coulisses || 2) * v.qty, 0), icon: '📏', hl: false },
-              ].map(item => (
-                <div key={item.label} style={{ background: item.hl ? C.warnBg : C.white, border: `1px solid ${item.hl ? C.warnBorder : C.gray300}`, borderRadius: '8px', padding: '10px 12px', borderTop: `3px solid ${item.hl ? C.warn : C.primary}` }}>
-                  <div style={{ fontSize: '10px', color: item.hl ? C.warn : C.gray500, marginBottom: '3px', fontWeight: 600 }}>{item.icon} {item.label}</div>
-                  <div style={{ fontSize: '22px', fontWeight: 700, color: item.hl ? C.warn : C.black }}>{item.val}</div>
-                </div>
-              ))}
-            </div>
-          </Section>
+          ))}
         </div>
-      )}
-    </div>
-  )
-}
 
-function Section({ titre, children }) {
-  return (
-    <div style={{ marginBottom: '16px' }}>
-      <div style={{ fontSize: '12px', fontWeight: 700, color: '#00aea3', marginBottom: '8px', paddingBottom: '6px', borderBottom: '2px solid #00aea3', textTransform: 'uppercase', letterSpacing: '.4px' }}>{titre}</div>
-      {children}
-    </div>
-  )
-}
+        <textarea value={texte} onChange={e => setTexte(e.target.value)} rows={8} placeholder="Collez ici le texte du BL ou de la facture..."
+          style={{ width: '100%', padding: '10px', border: '1px solid #c3c2b7', borderRadius: '8px', background: '#fff', color: '#1a1a18', fontSize: '13px', fontFamily: 'inherit', resize: 'vertical' }} />
 
-function DebitSection({ sec, dossier, longBarre }) {
-  return (
-    <div style={{ background: '#fff', border: '1px solid #e5e3dc', borderRadius: '8px', overflow: 'hidden' }}>
-      <div style={{ background: sec.accent, color: '#fff', padding: '7px 12px', fontSize: '11px', fontWeight: 700, display: 'flex', justifyContent: 'space-between' }}>
-        <span>{sec.label}</span>
-        <span>{sec.barres.length} barre{sec.barres.length !== 1 ? 's' : ''}</span>
-      </div>
-      <div style={{ padding: '10px 12px' }}>
-        {sec.barres.map((barre, bi) => (
-          <div key={bi} style={{ marginBottom: '8px' }}>
-            <div style={{ fontSize: '10px', color: '#888780', marginBottom: '3px', display: 'flex', justifyContent: 'space-between' }}>
-              <span style={{ fontWeight: 700 }}>Barre {bi + 1}</span>
-              <span style={{ color: barre.restant < 300 ? '#3B6D11' : '#854F0B', fontWeight: 600 }}>Chute : {barre.restant} mm</span>
+        <div style={{ display: 'flex', gap: '8px', marginTop: '10px', flexWrap: 'wrap', alignItems: 'center' }}>
+          <Button variant="primary" onClick={analyser} disabled={loading || !texte.trim()}>
+            {loading ? <><Spinner /> Analyse en cours…</> : '🤖 Analyser avec l\'IA'}
+          </Button>
+        </div>
+
+        {error && <Alert variant="crit" style={{ marginTop: '12px' }}>⚠️ {error}</Alert>}
+
+        {result && (
+          <div style={{ marginTop: '16px', background: '#fafaf8', border: '1px solid #e5e3dc', borderRadius: '8px', padding: '14px' }}>
+            <div style={{ fontSize: '13px', fontWeight: 600, marginBottom: '10px' }}>
+              📋 {result.fournisseur} · {result.numero_doc} · {result.date} · {result.montant_total}
             </div>
-            <div style={{ display: 'flex', height: '24px', borderRadius: '4px', overflow: 'hidden', border: '1px solid #d3d1c7' }}>
-              {barre.segments.map((seg, si) => {
-                const pct = (seg.longueur / longBarre * 100).toFixed(2)
-                const vi = dossier.volets.findIndex(v => v.id === seg.voletId)
-                const bg = seg.estLameFinale ? '#854F0B' : getCouleurVolet(vi)
-                return (
-                  <div key={si} title={`${seg.estLameFinale ? '⚠️ LAME FINALE — ' : ''}V${vi + 1} · ${seg.longueur}mm`} style={{ width: `${pct}%`, background: bg, display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#fff', fontSize: '9px', fontWeight: 700, overflow: 'hidden', minWidth: '2px' }}>
-                    {seg.longueur > 500 ? seg.longueur : ''}
-                  </div>
-                )
-              })}
-              {barre.restant > 0 && (
-                <div style={{ flex: 1, background: '#f1efe8', borderLeft: '1px solid #d3d1c7', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '9px', color: '#888780' }}>
-                  {barre.restant > 400 ? `${barre.restant}mm` : ''}
-                </div>
-              )}
-            </div>
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '3px', marginTop: '3px' }}>
-              {barre.segments.map((seg, si) => {
-                const vi = dossier.volets.findIndex(v => v.id === seg.voletId)
-                const bg = seg.estLameFinale ? '#854F0B' : getCouleurVolet(vi)
-                return (
-                  <span key={si} style={{ fontSize: '9px', padding: '1px 5px', borderRadius: '3px', background: bg + '20', color: bg, border: `1px solid ${bg}44`, fontWeight: seg.estLameFinale ? 700 : 400 }}>
-                    {seg.estLameFinale ? '⚠️ ' : ''}V{vi + 1} · {seg.longueur}mm
-                  </span>
-                )
-              })}
+            <Table headers={['Article', 'Quantité', 'Unité', 'Couleur', 'Type interne']}>
+              {result.articles?.map((art, i) => (
+                <Tr key={i}>
+                  <Td>{art.libelle}</Td>
+                  <Td><strong>{art.quantite}</strong></Td>
+                  <Td>{art.unite}</Td>
+                  <Td>{art.couleur || '—'}</Td>
+                  <Td style={{ fontFamily: 'monospace', fontSize: '11px', color: art.piece === 'autre' ? '#A32D2D' : '#3B6D11' }}>{art.piece}</Td>
+                </Tr>
+              ))}
+            </Table>
+            <div style={{ marginTop: '12px', display: 'flex', gap: '8px' }}>
+              <Button variant="success" onClick={appliquer} disabled={loading}>
+                ✅ Appliquer au stock
+              </Button>
+              <Button onClick={() => setResult(null)}>Annuler</Button>
             </div>
           </div>
-        ))}
-      </div>
+        )}
+      </Card>
+
+      {/* Historique */}
+      <Card>
+        <CardTitle icon="📜">Historique des réceptions</CardTitle>
+        {historique.length === 0 ? (
+          <p style={{ color: '#888780', fontSize: '13px' }}>Aucune réception enregistrée.</p>
+        ) : (
+          <Table headers={['Date', 'Fournisseur', 'Document', 'Montant', 'Articles']}>
+            {historique.map(h => (
+              <Tr key={h.id}>
+                <Td style={{ whiteSpace: 'nowrap' }}>{h.date_reception}</Td>
+                <Td>{h.fournisseur}</Td>
+                <Td style={{ fontFamily: 'monospace', fontSize: '11px' }}>{h.numero_doc}</Td>
+                <Td style={{ whiteSpace: 'nowrap' }}>{h.montant_total}</Td>
+                <Td style={{ fontSize: '11px', color: '#5F5E5A', maxWidth: '300px' }}>{h.resume}</Td>
+              </Tr>
+            ))}
+          </Table>
+        )}
+      </Card>
     </div>
   )
 }

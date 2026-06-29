@@ -1,160 +1,156 @@
-import { useState, useEffect, useCallback } from 'react'
-import { supabase } from '../lib/supabase'
+const COULEURS_VOLET = [
+  '#378ADD','#1D9E75','#D85A30','#7F77DD',
+  '#BA7517','#D4537E','#639922','#E24B4A',
+]
 
-export function useVolets() {
-  const [volets, setVolets] = useState([])
-  const [loading, setLoading] = useState(true)
-
-  const fetch = useCallback(async () => {
-    const { data } = await supabase.from('volets').select('*').order('created_at', { ascending: true })
-    setVolets(data || [])
-    setLoading(false)
-  }, [])
-
-  useEffect(() => { fetch() }, [fetch])
-
-  async function addVolet(volet) {
-    const { data, error } = await supabase.from('volets').insert([volet]).select().single()
-    if (error) throw error
-    setVolets(prev => [...prev, data])
-    return data
-  }
-
-  async function deleteVolet(id) {
-    const { error } = await supabase.from('volets').delete().eq('id', id)
-    if (error) throw error
-    setVolets(prev => prev.filter(v => v.id !== id))
-  }
-
-  async function updateVolet(id, updates) {
-    const { data, error } = await supabase.from('volets').update(updates).eq('id', id).select().single()
-    if (error) throw error
-    setVolets(prev => prev.map(v => v.id === id ? data : v))
-    return data
-  }
-
-  return { volets, loading, addVolet, deleteVolet, updateVolet, refresh: fetch }
+export function getCouleurVolet(index) {
+  return COULEURS_VOLET[index % COULEURS_VOLET.length]
 }
 
-export function useStock() {
-  const [stockBarres, setStockBarres] = useState([])
-  const [stockAcc, setStockAcc] = useState([])
-  const [stockMoteurs, setStockMoteurs] = useState([])
-  const [loading, setLoading] = useState(true)
+export function optimiserDebit(typeProfilId, volets, longBarre = 6000) {
+  const pieces = []
 
-  const fetch = useCallback(async () => {
-    const [barres, acc, moteurs] = await Promise.all([
-      supabase.from('stock_barres').select('*').order('nom'),
-      supabase.from('stock_accessoires').select('*').order('nom'),
-      supabase.from('stock_moteurs').select('*').order('marque'),
-    ])
-    setStockBarres(barres.data || [])
-    setStockAcc(acc.data || [])
-    setStockMoteurs(moteurs.data || [])
-    setLoading(false)
-  }, [])
+  volets.forEach((v, vi) => {
+    let longueur = 0
+    let nbPieces = 0
+    let estLameFinale = false
 
-  useEffect(() => { fetch() }, [fetch])
+    switch (typeProfilId) {
+      case 'lame':
+        // Lames normales (nb_lames - 1 car la dernière est la lame finale)
+        longueur = v.largeur_lame
+        nbPieces = Math.max(0, (v.nb_lames - 1)) * v.qty
+        break
+      case 'lame-finale':
+        // 1 lame finale par volet × quantité
+        longueur = v.largeur_lame
+        nbPieces = v.qty
+        estLameFinale = true
+        break
+      case 'coffre-sup':
+      case 'coffre-inf':
+        longueur = v.largeur_coffre
+        nbPieces = v.qty
+        break
+      case 'coulisse':
+        longueur = v.haut_coulisse
+        nbPieces = (v.nb_coulisses || 2) * v.qty
+        break
+    }
 
-  async function updateBarre(id, qty) {
-    const { error } = await supabase.from('stock_barres').update({ stock: qty }).eq('id', id)
-    if (error) throw error
-    setStockBarres(prev => prev.map(b => b.id === id ? { ...b, stock: qty } : b))
-  }
-
-  async function updateAcc(id, qty) {
-    const { error } = await supabase.from('stock_accessoires').update({ stock: qty }).eq('id', id)
-    if (error) throw error
-    setStockAcc(prev => prev.map(a => a.id === id ? { ...a, stock: qty } : a))
-  }
-
-  async function updateMoteur(id, qty) {
-    const { error } = await supabase.from('stock_moteurs').update({ stock: qty }).eq('id', id)
-    if (error) throw error
-    setStockMoteurs(prev => prev.map(m => m.id === id ? { ...m, stock: qty } : m))
-  }
-
-  async function appliquerReception(articles) {
-    // Met à jour le stock en fonction d'une liste d'articles reçus
-    for (const art of articles) {
-      const q = parseFloat(art.quantite) || 0
-      const col = (art.couleur || 'blanc').toLowerCase().includes('ant') ? 'anthracite' : 'blanc'
-
-      if (art.piece === 'lame') {
-        const barre = stockBarres.find(b => b.type === 'lame' && b.couleur === col)
-        if (barre) await updateBarre(barre.id, barre.stock + Math.floor(q / 6))
-      } else if (art.piece === 'coffre137-sup') {
-        const barre = stockBarres.find(b => b.type === 'coffre137-sup')
-        if (barre) await updateBarre(barre.id, barre.stock + Math.floor(q / 6))
-      } else if (art.piece === 'coffre137-inf') {
-        const barre = stockBarres.find(b => b.type === 'coffre137-inf')
-        if (barre) await updateBarre(barre.id, barre.stock + Math.floor(q / 6))
-      } else if (art.piece === 'coffre165-sup') {
-        const barre = stockBarres.find(b => b.type === 'coffre165-sup')
-        if (barre) await updateBarre(barre.id, barre.stock + Math.floor(q / 6))
-      } else if (art.piece === 'coffre165-inf') {
-        const barre = stockBarres.find(b => b.type === 'coffre165-inf')
-        if (barre) await updateBarre(barre.id, barre.stock + Math.floor(q / 6))
-      } else if (art.piece === 'coulisse') {
-        const barre = stockBarres.find(b => b.type === 'coulisse')
-        if (barre) await updateBarre(barre.id, barre.stock + Math.floor(q / 6))
-      } else if (['kit-solaire-gaposa', 'moteur-solaire-gaposa'].includes(art.piece)) {
-        const m = stockMoteurs.find(x => x.type_moteur === 'solaire-gaposa')
-        if (m) await updateMoteur(m.id, m.stock + q)
-      } else if (art.piece === 'moteur-radio-gaposa') {
-        const m = stockMoteurs.find(x => x.type_moteur === 'radio-gaposa')
-        if (m) await updateMoteur(m.id, m.stock + q)
-      } else if (art.piece === 'transmetteur-gaposa') {
-        const m = stockMoteurs.find(x => x.type_moteur === 'transmetteur-gaposa')
-        if (m) await updateMoteur(m.id, m.stock + q)
-      } else if (art.piece === 'support-s40') {
-        const a = stockAcc.find(x => x.type_acc === 'support-s40')
-        if (a) await updateAcc(a.id, a.stock + q)
-      } else if (art.piece === 'tube-octo-s40') {
-        const a = stockAcc.find(x => x.type_acc === 'tube-octo-s40')
-        if (a) await updateAcc(a.id, a.stock + q)
+    if (longueur > 0 && nbPieces > 0) {
+      for (let i = 0; i < nbPieces; i++) {
+        pieces.push({
+          longueur,
+          voletId: v.id,
+          voletRef: v.ref_client,
+          voletIdx: vi,
+          estLameFinale,
+        })
       }
     }
-    await fetch()
+  })
+
+  if (!pieces.length) return []
+
+  pieces.sort((a, b) => b.longueur - a.longueur)
+
+  const tropLong = pieces.find(p => p.longueur > longBarre)
+  if (tropLong) {
+    throw new Error(`Pièce ${tropLong.longueur}mm dépasse la longueur de barre ${longBarre}mm`)
   }
 
-  return { stockBarres, stockAcc, stockMoteurs, loading, updateBarre, updateAcc, updateMoteur, appliquerReception, refresh: fetch }
+  const barres = []
+  pieces.forEach(piece => {
+    let placed = false
+    for (const barre of barres) {
+      if (barre.restant >= piece.longueur) {
+        barre.segments.push({ ...piece })
+        barre.restant -= piece.longueur
+        placed = true
+        break
+      }
+    }
+    if (!placed) {
+      barres.push({
+        segments: [{ ...piece }],
+        restant: longBarre - piece.longueur,
+      })
+    }
+  })
+
+  return barres
 }
 
-export function useParams() {
-  const [params, setParams] = useState(null)
-  const [loading, setLoading] = useState(true)
-
-  useEffect(() => {
-    supabase.from('parametres').select('*').single().then(({ data }) => {
-      setParams(data)
-      setLoading(false)
-    })
-  }, [])
-
-  async function updateParams(updates) {
-    const { data, error } = await supabase.from('parametres').update(updates).eq('id', params.id).select().single()
-    if (error) throw error
-    setParams(data)
-    return data
+export function getOptimisationComplete(volets, longBarre = 6000) {
+  return {
+    lames: optimiserDebit('lame', volets, longBarre),
+    lamesFinales: optimiserDebit('lame-finale', volets, longBarre),
+    coffresSup: optimiserDebit('coffre-sup', volets, longBarre),
+    coffresInf: optimiserDebit('coffre-inf', volets, longBarre),
+    coulisses: optimiserDebit('coulisse', volets, longBarre),
   }
-
-  return { params, loading, updateParams }
 }
 
-export function useHistorique() {
-  const [historique, setHistorique] = useState([])
-
-  useEffect(() => {
-    supabase.from('historique_receptions').select('*').order('created_at', { ascending: false }).limit(50)
-      .then(({ data }) => setHistorique(data || []))
-  }, [])
-
-  async function addReception(reception) {
-    const { data, error } = await supabase.from('historique_receptions').insert([reception]).select().single()
-    if (error) throw error
-    setHistorique(prev => [data, ...prev])
+export function getBarresNecessaires(volets, longBarre = 6000) {
+  const opt = getOptimisationComplete(volets, longBarre)
+  return {
+    lames: opt.lames.length + opt.lamesFinales.length,
+    lamesTotales: opt.lames.length,
+    lamesFinales: opt.lamesFinales.length,
+    coffresSup: opt.coffresSup.length,
+    coffresInf: opt.coffresInf.length,
+    coulisses: opt.coulisses.length,
   }
+}
 
-  return { historique, addReception }
+export function calculerDimensionsVolet(largeur, hauteur, coffre, params) {
+  const hauteurCoffre = coffre === '165' ? params.hauteur_coffre_165 : params.hauteur_coffre_137
+  const largeurLame = largeur - params.deduction_largeur
+  const largeurCoffre = largeur - params.deduction_coffre
+  const hauteurDisponible = hauteur - hauteurCoffre
+  const nbLames = Math.floor(hauteurDisponible / params.hauteur_lame)
+  const hautCoulisse = hauteurDisponible
+
+  return {
+    largeur_lame: largeurLame,
+    largeur_coffre: largeurCoffre,
+    nb_lames: nbLames,
+    haut_coulisse: hautCoulisse,
+    nb_coulisses: 2,
+  }
+}
+
+export function getBesoinsAccessoires(volets, piecesParVolet) {
+  const totaux = {
+    flasques: 0, joues: 0, moteurs: 0, manchons: 0,
+    attaches: 0, tulipages: 0, bouchons: 0, qtyTotal: 0,
+    lameTotal: 0, lamesFinales: 0,
+  }
+  volets.forEach(v => {
+    const q = v.qty || 1
+    totaux.qtyTotal += q
+    totaux.lameTotal += v.lame_total || 0
+    totaux.lamesFinales += q
+    totaux.flasques  += (piecesParVolet.flasques     || 2) * q
+    totaux.joues     += (piecesParVolet.joues_coffre || 2) * q
+    totaux.moteurs   += (piecesParVolet.moteur       || 1) * q
+    totaux.manchons  += (piecesParVolet.manchon      || 1) * q
+    totaux.attaches  += (piecesParVolet.attaches     || 3) * q
+    totaux.tulipages += (piecesParVolet.tulipages    || 2) * q
+    totaux.bouchons  += (piecesParVolet.bouchons     || 2) * q
+  })
+  return totaux
+}
+
+export function getPiecesParVoletFromParams(params) {
+  return {
+    flasques:    params?.flasques_par_volet  || 2,
+    joues_coffre:params?.joues_par_volet     || 2,
+    moteur:      params?.moteur_par_volet    || 1,
+    manchon:     params?.manchon_par_volet   || 1,
+    attaches:    params?.attaches_par_volet  || 3,
+    tulipages:   params?.tulipages_par_volet || 2,
+    bouchons:    params?.bouchons_par_volet  || 2,
+  }
 }

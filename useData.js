@@ -1,145 +1,160 @@
-import { useState } from 'react'
-import { Link, useLocation } from 'react-router-dom'
-import { useAuth } from '../hooks/useAuth'
-import { Button } from './UI'
+import { useState, useEffect, useCallback } from 'react'
+import { supabase } from './supabase'
 
-const NAV_ITEMS = [
-  { path: '/',        label: 'Tableau de bord', icon: '📊', adminOnly: false },
-  { path: '/volets',  label: 'Saisie volets',   icon: '🪟', adminOnly: true  },
-  { path: '/debit',   label: 'Débit optimisé',  icon: '✂️',  adminOnly: false },
-  { path: '/stock',   label: 'Stock',            icon: '📦', adminOnly: false },
-  { path: '/import',  label: 'Import BL / IA',  icon: '🤖', adminOnly: true  },
-  { path: '/params',  label: 'Paramètres',       icon: '⚙️',  adminOnly: true  },
-]
+export function useVolets() {
+  const [volets, setVolets] = useState([])
+  const [loading, setLoading] = useState(true)
 
-export default function Layout({ children }) {
-  const { profile, signOut, isAdmin } = useAuth()
-  const location = useLocation()
-  const [mobileOpen, setMobileOpen] = useState(false)
+  const fetch = useCallback(async () => {
+    const { data } = await supabase.from('volets').select('*').order('created_at', { ascending: true })
+    setVolets(data || [])
+    setLoading(false)
+  }, [])
 
-  const visibleItems = NAV_ITEMS.filter(item => !item.adminOnly || isAdmin)
+  useEffect(() => { fetch() }, [fetch])
 
-  return (
-    <div style={{ display: 'flex', minHeight: '100vh', background: '#f5f5f3' }}>
-      {/* Sidebar desktop */}
-      <aside style={{
-        width: '220px', background: '#fff', borderRight: '1px solid #e5e3dc',
-        display: 'flex', flexDirection: 'column', position: 'sticky', top: 0, height: '100vh',
-        flexShrink: 0,
-      }} className="desktop-sidebar">
-        <SidebarContent visibleItems={visibleItems} location={location} profile={profile} signOut={signOut} isAdmin={isAdmin} />
-      </aside>
+  async function addVolet(volet) {
+    const { data, error } = await supabase.from('volets').insert([volet]).select().single()
+    if (error) throw error
+    setVolets(prev => [...prev, data])
+    return data
+  }
 
-      {/* Mobile header */}
-      <div style={{ flex: 1, display: 'flex', flexDirection: 'column', minWidth: 0 }}>
-        <header style={{
-          background: '#fff', borderBottom: '1px solid #e5e3dc', padding: '12px 16px',
-          display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-          position: 'sticky', top: 0, zIndex: 100,
-        }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-            <button onClick={() => setMobileOpen(!mobileOpen)} style={{
-              background: 'none', border: 'none', cursor: 'pointer', fontSize: '20px', padding: '4px',
-              display: 'block',
-            }} aria-label="Menu">☰</button>
-            <span style={{ fontSize: '16px', fontWeight: 700, color: '#1a1a18' }}>🪟 Alu'Topia</span>
-          </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <span style={{ fontSize: '12px', color: '#888780' }}>{profile?.prenom || profile?.email}</span>
-            <span style={{
-              fontSize: '10px', padding: '2px 7px', borderRadius: '20px', fontWeight: 500,
-              background: isAdmin ? '#E6F1FB' : '#eaf3de',
-              color: isAdmin ? '#185FA5' : '#3B6D11',
-            }}>{isAdmin ? 'Admin' : 'Atelier'}</span>
-          </div>
-        </header>
+  async function deleteVolet(id) {
+    const { error } = await supabase.from('volets').delete().eq('id', id)
+    if (error) throw error
+    setVolets(prev => prev.filter(v => v.id !== id))
+  }
 
-        {/* Mobile drawer */}
-        {mobileOpen && (
-          <>
-            <div onClick={() => setMobileOpen(false)} style={{
-              position: 'fixed', inset: 0, background: 'rgba(0,0,0,.4)', zIndex: 200,
-            }} />
-            <div style={{
-              position: 'fixed', left: 0, top: 0, bottom: 0, width: '260px',
-              background: '#fff', zIndex: 201, borderRight: '1px solid #e5e3dc', overflowY: 'auto',
-            }}>
-              <SidebarContent visibleItems={visibleItems} location={location} profile={profile} signOut={signOut} isAdmin={isAdmin} onNavClick={() => setMobileOpen(false)} />
-            </div>
-          </>
-        )}
+  async function updateVolet(id, updates) {
+    const { data, error } = await supabase.from('volets').update(updates).eq('id', id).select().single()
+    if (error) throw error
+    setVolets(prev => prev.map(v => v.id === id ? data : v))
+    return data
+  }
 
-        {/* Page content */}
-        <main style={{ flex: 1, padding: '20px', maxWidth: '1100px', width: '100%', margin: '0 auto' }}>
-          {children}
-        </main>
-      </div>
-
-      <style>{`
-        @media (min-width: 768px) {
-          .desktop-sidebar { display: flex !important; }
-          header button[aria-label="Menu"] { display: none !important; }
-        }
-        @media (max-width: 767px) {
-          .desktop-sidebar { display: none !important; }
-        }
-      `}</style>
-    </div>
-  )
+  return { volets, loading, addVolet, deleteVolet, updateVolet, refresh: fetch }
 }
 
-function SidebarContent({ visibleItems, location, profile, signOut, isAdmin, onNavClick }) {
-  return (
-    <>
-      <div style={{ padding: '20px 16px 12px', borderBottom: '1px solid #e5e3dc' }}>
-        <div style={{ fontSize: '18px', fontWeight: 700, color: '#1a1a18' }}>🪟 Alu'Topia</div>
-        <div style={{ fontSize: '11px', color: '#888780', marginTop: '2px' }}>Gestion fabrication</div>
-      </div>
+export function useStock() {
+  const [stockBarres, setStockBarres] = useState([])
+  const [stockAcc, setStockAcc] = useState([])
+  const [stockMoteurs, setStockMoteurs] = useState([])
+  const [loading, setLoading] = useState(true)
 
-      <nav style={{ flex: 1, padding: '12px 8px', overflowY: 'auto' }}>
-        {visibleItems.map(item => {
-          const active = location.pathname === item.path
-          return (
-            <Link key={item.path} to={item.path} onClick={onNavClick} style={{
-              display: 'flex', alignItems: 'center', gap: '10px', padding: '9px 10px',
-              borderRadius: '8px', textDecoration: 'none', marginBottom: '2px',
-              background: active ? '#E6F1FB' : 'transparent',
-              color: active ? '#185FA5' : '#444441',
-              fontWeight: active ? 600 : 400, fontSize: '13px',
-              transition: 'all .15s',
-            }}>
-              <span>{item.icon}</span>
-              <span>{item.label}</span>
-              {item.adminOnly && !active && (
-                <span style={{ marginLeft: 'auto', fontSize: '9px', color: '#888780', background: '#f1efe8', padding: '1px 5px', borderRadius: '4px' }}>admin</span>
-              )}
-            </Link>
-          )
-        })}
-      </nav>
+  const fetch = useCallback(async () => {
+    const [barres, acc, moteurs] = await Promise.all([
+      supabase.from('stock_barres').select('*').order('nom'),
+      supabase.from('stock_accessoires').select('*').order('nom'),
+      supabase.from('stock_moteurs').select('*').order('marque'),
+    ])
+    setStockBarres(barres.data || [])
+    setStockAcc(acc.data || [])
+    setStockMoteurs(moteurs.data || [])
+    setLoading(false)
+  }, [])
 
-      <div style={{ padding: '12px', borderTop: '1px solid #e5e3dc' }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '10px' }}>
-          <div style={{
-            width: '32px', height: '32px', borderRadius: '50%', background: '#E6F1FB',
-            display: 'flex', alignItems: 'center', justifyContent: 'center',
-            fontSize: '13px', fontWeight: 600, color: '#185FA5', flexShrink: 0,
-          }}>
-            {(profile?.prenom || profile?.email || '?')[0].toUpperCase()}
-          </div>
-          <div style={{ minWidth: 0 }}>
-            <div style={{ fontSize: '12px', fontWeight: 500, color: '#1a1a18', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-              {profile?.prenom || 'Utilisateur'}
-            </div>
-            <div style={{ fontSize: '10px', color: '#888780' }}>
-              {isAdmin ? '👑 Administrateur' : '🔧 Atelier'}
-            </div>
-          </div>
-        </div>
-        <Button onClick={signOut} style={{ width: '100%', justifyContent: 'center', fontSize: '12px' }} size="sm">
-          Déconnexion
-        </Button>
-      </div>
-    </>
-  )
+  useEffect(() => { fetch() }, [fetch])
+
+  async function updateBarre(id, qty) {
+    const { error } = await supabase.from('stock_barres').update({ stock: qty }).eq('id', id)
+    if (error) throw error
+    setStockBarres(prev => prev.map(b => b.id === id ? { ...b, stock: qty } : b))
+  }
+
+  async function updateAcc(id, qty) {
+    const { error } = await supabase.from('stock_accessoires').update({ stock: qty }).eq('id', id)
+    if (error) throw error
+    setStockAcc(prev => prev.map(a => a.id === id ? { ...a, stock: qty } : a))
+  }
+
+  async function updateMoteur(id, qty) {
+    const { error } = await supabase.from('stock_moteurs').update({ stock: qty }).eq('id', id)
+    if (error) throw error
+    setStockMoteurs(prev => prev.map(m => m.id === id ? { ...m, stock: qty } : m))
+  }
+
+  async function appliquerReception(articles) {
+    // Met à jour le stock en fonction d'une liste d'articles reçus
+    for (const art of articles) {
+      const q = parseFloat(art.quantite) || 0
+      const col = (art.couleur || 'blanc').toLowerCase().includes('ant') ? 'anthracite' : 'blanc'
+
+      if (art.piece === 'lame') {
+        const barre = stockBarres.find(b => b.type === 'lame' && b.couleur === col)
+        if (barre) await updateBarre(barre.id, barre.stock + Math.floor(q / 6))
+      } else if (art.piece === 'coffre137-sup') {
+        const barre = stockBarres.find(b => b.type === 'coffre137-sup')
+        if (barre) await updateBarre(barre.id, barre.stock + Math.floor(q / 6))
+      } else if (art.piece === 'coffre137-inf') {
+        const barre = stockBarres.find(b => b.type === 'coffre137-inf')
+        if (barre) await updateBarre(barre.id, barre.stock + Math.floor(q / 6))
+      } else if (art.piece === 'coffre165-sup') {
+        const barre = stockBarres.find(b => b.type === 'coffre165-sup')
+        if (barre) await updateBarre(barre.id, barre.stock + Math.floor(q / 6))
+      } else if (art.piece === 'coffre165-inf') {
+        const barre = stockBarres.find(b => b.type === 'coffre165-inf')
+        if (barre) await updateBarre(barre.id, barre.stock + Math.floor(q / 6))
+      } else if (art.piece === 'coulisse') {
+        const barre = stockBarres.find(b => b.type === 'coulisse')
+        if (barre) await updateBarre(barre.id, barre.stock + Math.floor(q / 6))
+      } else if (['kit-solaire-gaposa', 'moteur-solaire-gaposa'].includes(art.piece)) {
+        const m = stockMoteurs.find(x => x.type_moteur === 'solaire-gaposa')
+        if (m) await updateMoteur(m.id, m.stock + q)
+      } else if (art.piece === 'moteur-radio-gaposa') {
+        const m = stockMoteurs.find(x => x.type_moteur === 'radio-gaposa')
+        if (m) await updateMoteur(m.id, m.stock + q)
+      } else if (art.piece === 'transmetteur-gaposa') {
+        const m = stockMoteurs.find(x => x.type_moteur === 'transmetteur-gaposa')
+        if (m) await updateMoteur(m.id, m.stock + q)
+      } else if (art.piece === 'support-s40') {
+        const a = stockAcc.find(x => x.type_acc === 'support-s40')
+        if (a) await updateAcc(a.id, a.stock + q)
+      } else if (art.piece === 'tube-octo-s40') {
+        const a = stockAcc.find(x => x.type_acc === 'tube-octo-s40')
+        if (a) await updateAcc(a.id, a.stock + q)
+      }
+    }
+    await fetch()
+  }
+
+  return { stockBarres, stockAcc, stockMoteurs, loading, updateBarre, updateAcc, updateMoteur, appliquerReception, refresh: fetch }
+}
+
+export function useParams() {
+  const [params, setParams] = useState(null)
+  const [loading, setLoading] = useState(true)
+
+  useEffect(() => {
+    supabase.from('parametres').select('*').single().then(({ data }) => {
+      setParams(data)
+      setLoading(false)
+    })
+  }, [])
+
+  async function updateParams(updates) {
+    const { data, error } = await supabase.from('parametres').update(updates).eq('id', params.id).select().single()
+    if (error) throw error
+    setParams(data)
+    return data
+  }
+
+  return { params, loading, updateParams }
+}
+
+export function useHistorique() {
+  const [historique, setHistorique] = useState([])
+
+  useEffect(() => {
+    supabase.from('historique_receptions').select('*').order('created_at', { ascending: false }).limit(50)
+      .then(({ data }) => setHistorique(data || []))
+  }, [])
+
+  async function addReception(reception) {
+    const { data, error } = await supabase.from('historique_receptions').insert([reception]).select().single()
+    if (error) throw error
+    setHistorique(prev => [data, ...prev])
+  }
+
+  return { historique, addReception }
 }
